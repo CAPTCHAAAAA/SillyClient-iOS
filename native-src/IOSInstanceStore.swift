@@ -10,14 +10,29 @@ final class IOSInstanceStore {
     let files: IOSManagedFiles
     let locations: IOSInstallationLocations
     private let fm = FileManager.default
+    private let bundleOverride: URL?
     private static let userDataMarkers = Set(["settings.json", "characters", "chats", "group chats",
                                               "groups", "worlds", "themes", "backgrounds"])
+    private static let upgradableRuntimeShellFiles: [String] = [
+        "ios-loader.mjs",
+        "patch-sillytavern.mjs",
+        "src/jimp.js",
+        "src/middleware/webpack-serve.js",
+        "node_modules/.sillyclient-ios-git-bridge.cjs",
+        "node_modules/.sillyclient-ios-git-http-orig.cjs",
+        "node_modules/isomorphic-git/http/node/index.cjs",
+        "node_modules/isomorphic-git/http/node/index.js",
+        "node_modules/simple-git/dist/cjs/index.js",
+        "node_modules/simple-git/dist/esm/index.js",
+        "node_modules/simple-git/promise.js"
+    ]
 
-    init(root: URL? = nil, locations: IOSInstallationLocations? = nil) {
+    init(root: URL? = nil, locations: IOSInstallationLocations? = nil, bundleRuntime: URL? = nil) {
         documents = (root ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
             .resolvingSymlinksInPath().standardizedFileURL
         files = IOSManagedFiles(root: documents)
         self.locations = locations ?? IOSInstallationLocations(documents: documents)
+        self.bundleOverride = bundleRuntime?.resolvingSymlinksInPath().standardizedFileURL
     }
 
     static func identity(_ raw: String?) throws -> String {
@@ -296,11 +311,59 @@ final class IOSInstanceStore {
     }
 
     private func bundleRuntime() throws -> URL {
+        if let override = bundleOverride, fm.fileExists(atPath: override.appendingPathComponent("server.js").path) {
+            return override
+        }
         for value in [Bundle.main.bundleURL.appendingPathComponent("sillytavern"),
                       Bundle.main.resourceURL?.appendingPathComponent("sillytavern")] {
             if let value = value, fm.fileExists(atPath: value.appendingPathComponent("server.js").path) { return value }
         }
         throw IOSFileError.invalid("The pinned iOS runtime is missing")
+    }
+
+    /// Issue #24: Safely upgrades pinned-version runtime shell files in-place when actual == pinned,
+    /// preserving all user data (`data/`, `config.yaml`, third-party extensions, `plugins/`, ownership).
+    /// Rolls back all written files to their previous bytes if any write fails.
+    @discardableResult
+    func upgradeRuntimeShellInPlace(_ target: URL, from bundle: URL,
+                                    files: IOSManagedFiles, bundledFiles: IOSManagedFiles) throws -> [String] {
+        var planned: [(relative: String, destination: URL, payload: Data, previous: Data?)] = []
+        for relative in Self.upgradableRuntimeShellFiles {
+            let sourceURL = bundle.appendingPathComponent(relative)
+            guard bundledFiles.exists(sourceURL) else {
+                if relative == "ios-loader.mjs" {
+                    throw IOSFileError.invalid("The bundled iOS runtime is missing ios-loader.mjs")
+                }
+                continue
+            }
+            let payload = try bundledFiles.data(sourceURL)
+            let destURL = target.appendingPathComponent(relative)
+            let destParent = destURL.deletingLastPathComponent()
+            if relative != "ios-loader.mjs" && !files.exists(destParent) {
+                continue
+            }
+            let previous: Data? = files.exists(destURL) ? try files.data(destURL) : nil
+            if previous == payload { continue }
+            planned.append((relative: relative, destination: destURL, payload: payload, previous: previous))
+        }
+        guard !planned.isEmpty else { return [] }
+        var applied: [(destination: URL, previous: Data?)] = []
+        do {
+            for item in planned {
+                try files.write(item.payload, to: item.destination, replace: true)
+                applied.append((destination: item.destination, previous: item.previous))
+            }
+            return planned.map(\.relative)
+        } catch {
+            for rollback in applied.reversed() {
+                if let prior = rollback.previous {
+                    try? files.write(prior, to: rollback.destination, replace: true)
+                } else if let safe = try? files.checked(rollback.destination) {
+                    try? fm.removeItem(at: safe)
+                }
+            }
+            throw error
+        }
     }
 
     public func supportedReleases() throws -> [[String: Any]] {
@@ -348,9 +411,7 @@ final class IOSInstanceStore {
             let bundle = try bundleRuntime()
             let bundledFiles = IOSManagedFiles(root: bundle)
             let pinned = try validateRuntime(bundle, files: bundledFiles)
-            guard try files.data(target.appendingPathComponent("ios-loader.mjs"))
-                    == bundledFiles.data(bundle.appendingPathComponent("ios-loader.mjs")),
-                  actual == pinned else {
+            guard actual == pinned else {
                 throw IOSFileError.invalid("This instance uses an older or incompatible iOS runtime; copy its data into a new instance")
             }
             guard selected == "stable" || selected == "local" || selected == actual else {
@@ -364,6 +425,12 @@ final class IOSInstanceStore {
                         try ownership(id, location: location, at: target)
                     }
                     try recoverRegistration(id, location: location)
+                }
+                let upgraded = try upgradeRuntimeShellInPlace(target, from: bundle, files: files, bundledFiles: bundledFiles)
+                if !upgraded.isEmpty {
+                    onProgress?(25, "Upgraded iOS runtime shell (\(upgraded.count) files)")
+                    NodeRunner.shared.appendLog("Upgraded iOS runtime shell in-place (\(upgraded.joined(separator: ", "))) while preserving user data",
+                                                instance: id, operation: operation)
                 }
                 try updateConfig(target, port: port, config: config, files: files)
             }
@@ -431,8 +498,20 @@ final class IOSInstanceStore {
         var protocolValue = try mapping("protocol")
         var browser = try mapping("browserLaunch")
         if let config = config {
-            guard Set(config.keys).isSubset(of: Set(["listen", "ipv4", "ipv6", "dnsIpv6", "heartbeat", "keepAlive"])) else {
+            guard Set(config.keys).isSubset(of: Set(["listen", "ipv4", "ipv6", "dnsIpv6", "heartbeat", "keepAlive", "maxOldSpaceSizeMb"])) else {
                 throw IOSFileError.invalid("Unknown instance configuration option")
+            }
+            if let rawMemory = config["maxOldSpaceSizeMb"] {
+                guard let number = rawMemory as? NSNumber,
+                      CFGetTypeID(number) != CFBooleanGetTypeID(),
+                      number.doubleValue.isFinite,
+                      number.doubleValue.rounded() == number.doubleValue else {
+                    throw IOSFileError.invalid("Invalid maxOldSpaceSizeMb configuration")
+                }
+                let mb = number.intValue
+                guard mb == 0 || (512...16384).contains(mb) else {
+                    throw IOSFileError.invalid("Invalid maxOldSpaceSizeMb configuration")
+                }
             }
             func boolean(_ name: String, _ defaultValue: Bool) throws -> Bool {
                 guard let raw = config[name] else { return defaultValue }

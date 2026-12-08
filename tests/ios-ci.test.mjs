@@ -55,7 +55,7 @@ test('simulator acceptance does not claim synthetic showcase interactions', () =
     const runner = read('scripts/run-ios-e2e.mjs');
     assert.doesNotMatch(runner, /__SC_TEST__|evalInConsole|uiStepsShowcased|setWizardMode|setManageTab/);
     assert.match(runner, /uiInteractionTested: false/);
-    assert.match(runner, /const nativeFixtureGroups = 49;/);
+    assert.match(runner, /const nativeFixtureGroups = 50;/);
     assert.match(runner, /maxBuffer: 64 \* 1024 \* 1024, timeout: 300000/);
 });
 
@@ -113,11 +113,11 @@ test('capability probe returns before creating the real console and stays isolat
 test('unsigned artifact version and monotonic native build agree', () => {
     const plist = read('native-src/Info.plist');
     const workflow = read('.github/workflows/build-ipa.yml');
-    assert.match(plist, /CFBundleShortVersionString<\/key>\s*<string>1\.15\.4<\/string>/);
+    assert.match(plist, /CFBundleShortVersionString<\/key>\s*<string>1\.15\.5<\/string>/);
     const build = Number(plist.match(/CFBundleVersion<\/key>\s*<string>(\d+)<\/string>/)?.[1]);
-    assert.equal(build, 55);
+    assert.equal(build, 56);
     assert.equal(plist, read('ios/App/App/Info.plist'));
-    assert.match(workflow, /SillyClient-iOS-v1\.15\.4-unsigned/);
+    assert.match(workflow, /SillyClient-iOS-v1\.15\.5-unsigned/);
     assert.doesNotMatch(workflow, /万能|直接安装|真机截图/);
 });
 
@@ -609,7 +609,7 @@ async function simulateDriver(scenario = 'success') {
         const reject = error => ({ success: false, error });
         switch (request.method) {
         case 'getPlatform': return success({ platform: 'ios' });
-        case 'getAppVersion': return success({ version: '1.15.4' });
+        case 'getAppVersion': return success({ version: '1.15.5' });
         case 'getInstanceInfo': {
             const record = registry[options.instanceId];
             return record ? success({ ...record, installPath: record.path }) : reject('Instance directory is unavailable');
@@ -997,4 +997,23 @@ test('IOSPreinstaller hardens mirror pool, identity encoding, sticky promotion, 
     const runtimeJs = read('web/capacitor-ui/public/reviewed-material-runtime.js');
     assert.match(styles, /--motion-hover:\s*500ms;/);
     assert.match(runtimeJs, /var\(--motion-hover,\s*500ms\)/);
+});
+
+test('v1.15.5 supports in-place runtime shell upgrade (#24), maxOldSpaceSizeMb whitelist, and cache-only reloadTavern', () => {
+    const store = read('native-src/IOSInstanceStore.swift');
+    assert.match(store, /func upgradeRuntimeShellInPlace\(/);
+    assert.match(store, /guard actual == pinned else/);
+    assert.match(store, /"maxOldSpaceSizeMb"/);
+    assert.match(store, /mb == 0 \|\| \(512\.\.\.16384\)\.contains\(mb\)/);
+
+    const vc = read('native-src/TavernViewController.swift');
+    assert.equal(vc, read('ios/App/App/TavernViewController.swift'));
+    assert.match(vc, /public func reloadTavern\(ignoreCache: Bool = false\) -> Bool/);
+    assert.match(vc, /WKWebsiteDataTypeDiskCache,\s*WKWebsiteDataTypeMemoryCache/);
+    assert.match(vc, /webView\.reloadFromOrigin\(\)/);
+
+    const plugin = read('native-src/TarvenEnvPlugin.swift');
+    assert.equal(plugin, read('ios/App/App/TarvenEnvPlugin.swift'));
+    assert.match(plugin, /call\.getBool\("ignoreCache"\) \?\? false/);
+    assert.match(plugin, /TavernViewController\.shared\.reloadTavern\(ignoreCache: ignoreCache\)/);
 });

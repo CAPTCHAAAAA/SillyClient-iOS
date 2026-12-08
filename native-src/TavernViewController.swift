@@ -372,9 +372,19 @@ public class TavernViewController: UIViewController, WKNavigationDelegate, WKUID
         }
     }
 
-    public func reloadTavern() -> Bool {
+    public func reloadTavern(ignoreCache: Bool = false) -> Bool {
         guard currentTavernUrl != nil, let webView = tavernWebView, webView.url != nil else { return false }
-        webView.reload()
+        if ignoreCache {
+            // 仅清理 HTTP 磁盘与内存缓存，绝不触碰 LocalStorage / IndexedDB / Cookies（保护酒馆插件记录与登录态）
+            let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+            WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
+                DispatchQueue.main.async {
+                    webView.reloadFromOrigin()
+                }
+            }
+        } else {
+            webView.reload()
+        }
         return true
     }
 

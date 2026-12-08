@@ -1351,6 +1351,64 @@ enum IOSNativeTests {
             try rejects("Foreign directory replacement was uninstalled") { _ = try healedStore.uninstall("foreign-replaced") }
             try require(files.data(foreign.appendingPathComponent("user.txt")) == Data("keep".utf8), "Foreign replacement contents were altered")
         }
+        test("v1.15.5 in-place runtime shell upgrade preserves user data and config accepts maxOldSpaceSizeMb") { root, files in
+            let bundle = root.appendingPathComponent("bundle-runtime")
+            let instance = root.appendingPathComponent("instances/legacy-v1153")
+            try files.createDirectory(bundle.appendingPathComponent("src"))
+            try files.createDirectory(bundle.appendingPathComponent("node_modules"))
+            try files.createDirectory(bundle.appendingPathComponent("dist/ios-frontend"))
+            try files.write(Data("server".utf8), to: bundle.appendingPathComponent("server.js"))
+            try files.write(Data("// new v1.15.5 loader with Intl\n".utf8), to: bundle.appendingPathComponent("ios-loader.mjs"))
+            try files.write(Data("// new patcher\n".utf8), to: bundle.appendingPathComponent("patch-sillytavern.mjs"))
+            try files.write(Data("// new pure-JS jimp\n".utf8), to: bundle.appendingPathComponent("src/jimp.js"))
+            try files.write(Data("// new git bridge\n".utf8), to: bundle.appendingPathComponent("node_modules/.sillyclient-ios-git-bridge.cjs"))
+            try files.writeJSON(["version": "1.17.1"], to: bundle.appendingPathComponent("package.json"))
+            try files.writeJSON(["format": 1, "version": "1.17.1"], to: bundle.appendingPathComponent("dist/ios-frontend/manifest.json"))
+
+            try files.createDirectory(instance.appendingPathComponent("src"))
+            try files.createDirectory(instance.appendingPathComponent("node_modules"))
+            try files.createDirectory(instance.appendingPathComponent("dist/ios-frontend"))
+            try files.createDirectory(instance.appendingPathComponent("data/default-user"))
+            try files.createDirectory(instance.appendingPathComponent("public/scripts/extensions/third-party/my-ext"))
+            try files.createDirectory(instance.appendingPathComponent("plugins"))
+            try files.write(Data("server".utf8), to: instance.appendingPathComponent("server.js"))
+            try files.write(Data("// old v1.15.3 loader\n".utf8), to: instance.appendingPathComponent("ios-loader.mjs"))
+            try files.write(Data("// old jimp\n".utf8), to: instance.appendingPathComponent("src/jimp.js"))
+            try files.writeJSON(["version": "1.17.1"], to: instance.appendingPathComponent("package.json"))
+            try files.writeJSON(["format": 1, "version": "1.17.1"], to: instance.appendingPathComponent("dist/ios-frontend/manifest.json"))
+            let settingsBytes = Data("{\"theme\":\"SC Bordeaux\"}".utf8)
+            let extBytes = Data("console.log('keep-ext');".utf8)
+            let pluginBytes = Data("module.exports = 'keep-plugin';".utf8)
+            try files.write(settingsBytes, to: instance.appendingPathComponent("data/default-user/settings.json"))
+            try files.write(extBytes, to: instance.appendingPathComponent("public/scripts/extensions/third-party/my-ext/index.js"))
+            try files.write(pluginBytes, to: instance.appendingPathComponent("plugins/user-plugin.js"))
+
+            let store = IOSInstanceStore(root: root, bundleRuntime: bundle)
+            let bundledFiles = IOSManagedFiles(root: bundle)
+            let upgraded = try store.upgradeRuntimeShellInPlace(instance, from: bundle, files: files, bundledFiles: bundledFiles)
+            try require(upgraded.contains("ios-loader.mjs"), "ios-loader.mjs was not upgraded in-place")
+            try require(upgraded.contains("src/jimp.js"), "src/jimp.js was not upgraded in-place")
+            try require(upgraded.contains("node_modules/.sillyclient-ios-git-bridge.cjs"), "git bridge was not installed in-place")
+            try require(files.data(instance.appendingPathComponent("ios-loader.mjs")) == bundledFiles.data(bundle.appendingPathComponent("ios-loader.mjs")),
+                        "Upgraded ios-loader.mjs bytes differ from bundle")
+            try require(files.data(instance.appendingPathComponent("data/default-user/settings.json")) == settingsBytes, "User settings.json was modified")
+            try require(files.data(instance.appendingPathComponent("public/scripts/extensions/third-party/my-ext/index.js")) == extBytes, "User third-party extension was modified")
+            try require(files.data(instance.appendingPathComponent("plugins/user-plugin.js")) == pluginBytes, "User plugin was modified")
+            let secondPass = try store.upgradeRuntimeShellInPlace(instance, from: bundle, files: files, bundledFiles: bundledFiles)
+            try require(secondPass.isEmpty, "Second runtime shell upgrade pass was not a no-op")
+
+            // maxOldSpaceSizeMb whitelist acceptance & validation without leaking into config.yaml
+            try store.updateConfig(instance, port: 8000, config: ["listen": false, "ipv4": true, "ipv6": false, "maxOldSpaceSizeMb": 0], files: files)
+            try store.updateConfig(instance, port: 8000, config: ["listen": false, "ipv4": true, "ipv6": false, "maxOldSpaceSizeMb": 2048], files: files)
+            let yamlText = String(decoding: try files.data(instance.appendingPathComponent("config.yaml")), as: UTF8.self)
+            try require(!yamlText.contains("maxOldSpaceSizeMb"), "maxOldSpaceSizeMb leaked into SillyTavern config.yaml")
+            try rejects("Out-of-range maxOldSpaceSizeMb (256) was accepted") {
+                try store.updateConfig(instance, port: 8000, config: ["maxOldSpaceSizeMb": 256], files: files)
+            }
+            try rejects("Boolean maxOldSpaceSizeMb was accepted") {
+                try store.updateConfig(instance, port: 8000, config: ["maxOldSpaceSizeMb": true], files: files)
+            }
+        }
         return ["success": results.allSatisfy { $0["passed"] as? Bool == true }, "results": results,
                 "scope": "Actual Swift modules on synthetic sandbox fixtures"]
     }
