@@ -3311,6 +3311,7 @@ function SillyClientLauncher() {
         isWindows={isWindows}
         pullToRefresh={pullToRefresh}
         setPullToRefresh={setPullToRefresh}
+        canReloadTavern={instances.some((inst) => inst.status === "running") && contentOpenMode !== "browser"}
         renderSettings={renderSettings}
         canSetPerformancePreset={isAndroid || (isWeb && canPreviewRenderSettings)}
         renderSettingsPending={renderSettingsPending}

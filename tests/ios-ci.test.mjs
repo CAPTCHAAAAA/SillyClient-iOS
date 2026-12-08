@@ -1016,4 +1016,5 @@ test('v1.15.5 supports in-place runtime shell upgrade (#24), maxOldSpaceSizeMb w
     assert.equal(plugin, read('ios/App/App/TarvenEnvPlugin.swift'));
     assert.match(plugin, /call\.getBool\("ignoreCache"\) \?\? false/);
     assert.match(plugin, /TavernViewController\.shared\.reloadTavern\(ignoreCache: ignoreCache\)/);
+    assert.match(plugin, /call\.resolve\(\["success": false, "reloaded": false, "reason": "no-tavern-open"\]\)/);
 });

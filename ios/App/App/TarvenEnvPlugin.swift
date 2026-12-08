@@ -360,8 +360,11 @@ public final class TarvenEnvPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPicke
     @objc func reloadTavern(_ call: CAPPluginCall) {
         let ignoreCache = call.getBool("ignoreCache") ?? false
         DispatchQueue.main.async {
-            if TavernViewController.shared.reloadTavern(ignoreCache: ignoreCache) { call.resolve(["success": true]) }
-            else { call.reject("No Tavern page is loaded") }
+            if TavernViewController.shared.reloadTavern(ignoreCache: ignoreCache) {
+                call.resolve(["success": true, "reloaded": true])
+            } else {
+                call.resolve(["success": false, "reloaded": false, "reason": "no-tavern-open"])
+            }
         }
     }
     @objc func setPullToRefresh(_ call: CAPPluginCall) {
