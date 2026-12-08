@@ -2,6 +2,15 @@
 
 > **[LTS 核心工作树]** 本文档为该工作树的自包含边界与记录中枢。本树所有进行中改动、调试日志与设计草稿就地记录在此，严禁向中央本地目录散落碎片文档。
 
+## 2026-12-08 iOS v1.15.5 (Build 56) 同版运行壳原地升级（`#24`）、`maxOldSpaceSizeMb` 白名单、仅清缓存安全刷新与前端同步完成发布
+
+- **修复与同步内容**：
+  - `IOSInstanceStore.swift`：针对 `#24`（从 `v1.15.4` 之前升级后旧实例因 `ios-loader.mjs` 字节差异被拒启），新增 `upgradeRuntimeShellInPlace` 在 `actual == pinned`（同版 SillyTavern）时原地原子更新 `ios-loader.mjs`、`patch-sillytavern.mjs`、`src/jimp.js`、`src/middleware/webpack-serve.js` 及纯 JS Git 桥接文件（任意写入失败全量回滚），完整保留 `data/`、`config.yaml`、第三方扩展与 `plugins/`；`updateConfig` 白名单新增并校验 `maxOldSpaceSizeMb`（`0` 或 `512...16384` 整数，绝不写入 `config.yaml`）。
+  - `TavernViewController.swift` & `TarvenEnvPlugin.swift`（`native-src/` 与 `ios/App/App/` 字节一致）：`reloadTavern(ignoreCache:)` 强刷仅清理 `WKWebsiteDataTypeDiskCache` / `WKWebsiteDataTypeMemoryCache` 后执行 `reloadFromOrigin()`，绝不触碰 `LocalStorage` / `IndexedDB` / `Cookies`；无已打开酒馆页面时安全返回 `{ success: false, reloaded: false, reason: "no-tavern-open" }` 而不抛错。
+  - 通用前端同步 `common-frontend` `989b053` + `483a85b`（含 `#25` 新手引导 `capacitor://` `postMessage` 与 `inert` 修复、未开酒馆刷新按钮禁用与非错误态、不覆写临时端口等），版本统一升至 `1.15.5`（Build `56`）；`IOSNativeTests.swift` 新增第 50 组原生沙盒回归测试（`nativeFixtureGroups = 50`）。
+- **本机与 GitHub Xcode CI 验证**：本机 `tests/ios-*.test.mjs`（125/125）、前端 `tests/*.test.cjs`（129/129）、`tsc --noEmit`、`vite build` 全通；提交 `47096dc` 触发 `macos-15` Run `48071898209`（`16m43s`）全绿：Node 18.20.4 无 WASM 实启、arm64 Release Archive、未签名 IPA、Swift 原生测试 **50/50** 组、Hosted Simulator **24/24** 阶段全过。
+- **成品验真与归档**：归档于 `Local/artifacts/v1.15.5/SillyClient-iOS-v1.15.5-unsigned.ipa`（`194,282,960` 字节，SHA-256 `845df72fb7ccd958f8d949e5ac715dc19d93e2b2982326fe2e5a67876e0ad324`，与 CI `ipa-sha256.txt` 一致）；ZIP `23,725` 条目 CRC、`1.15.5 / Build 56 / com.sillyclient.ios`、arm64 `SillyClientCore` 符号、`ios-loader.mjs` 与 28 项前端资产逐字节一致及零 `DevDebugOverlay` 残留全部核验通过（证据：`Local/evidence/v1.15.5-release/ios-package-audit-48071898209.json`）。`uiInteractionTested: false`、`physicalDeviceTested: false`。
+
 ## 2026-11-27 iOS v1.15.4 (Build 55) 背景图 Intl/Jimp 修复、预制扩展与纯 JS Git 桥接及前端同步验证就绪（待用户敲板发布）
 
 - **问题根因**：
