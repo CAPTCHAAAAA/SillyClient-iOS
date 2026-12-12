@@ -63,7 +63,27 @@ final class IOSInstanceStore {
                   requireExisting: Bool = true) throws -> IOSInstallationLocation {
         let id = try Self.identity(raw)
         try recoverRelocation(id)
+        return try resolveLocation(id, installPath: installPath, installPathMode: installPathMode,
+                                   requireExisting: requireExisting, records: registry())
+    }
+
+    func isLocalInstance(_ raw: String) throws -> Bool {
+        let id = try Self.identity(raw)
+        try recoverRelocation(id)
         let records = try registry()
+        if records[id] == nil {
+            let legacy = documents.appendingPathComponent(id == "default" ? "SillyTavern" : "instances/\(id)")
+            _ = try files.checked(legacy, allowMissing: true)
+            if !files.exists(legacy) { return false }
+        }
+        // A broken grant or replaced local directory must never become a remote session.
+        _ = try resolveLocation(id, records: records)
+        return true
+    }
+
+    private func resolveLocation(_ id: String, installPath: String? = nil, installPathMode: String? = nil,
+                                 requireExisting: Bool = true, records: [String: [String: Any]],
+                                 paths: [String: URL]? = nil, registryChanged: () throws -> Void = {}) throws -> IOSInstallationLocation {
         guard records[id]?["removalPending"] as? Bool != true else {
             throw IOSFileError.invalid("Instance deletion is incomplete; retry deletion before using this instance")
         }
@@ -76,7 +96,7 @@ final class IOSInstanceStore {
         let requested = try installPath.map { try IOSInstallationLocations.path($0) }
         guard mode != "root" || requested != nil else { throw IOSFileError.invalid("Root installation mode requires an explicit absolute root") }
         let requestedTarget = requested.map { mode == "root" ? $0.appendingPathComponent(id) : $0 }
-        let registered = try records[id].map { try recordPath($0) }
+        let registered = try paths?[id] ?? records[id].map { try recordPath($0) }
         let registeredGrant = records[id]?["grantId"] as? String
         let registeredRelativePath = records[id]?["grantRelativePath"] as? String
         let canResolveRegisteredGrant = registeredGrant != nil && registeredRelativePath != nil
@@ -95,7 +115,7 @@ final class IOSInstanceStore {
            registered.path != requestedTarget.path, location.directory.path != requestedTarget.path {
             throw IOSFileError.invalid("The requested path conflicts with the registered instance location")
         }
-        try validateLocation(id, location: location, records: records)
+        try validateLocation(id, location: location, records: records, paths: paths)
         let managed = location.files
         if requireExisting || registered != nil {
             let guardValue = try managed.guardValue(location.directory)
@@ -105,6 +125,7 @@ final class IOSInstanceStore {
                                                          current: guardValue, previous: records[id] ?? [:]) else {
                     throw IOSFileError.invalid("The registered instance directory was replaced; its contents were preserved")
                 }
+                try registryChanged()
             }
         }
         let refreshGrantRecord = registered != nil && registeredGrant != nil && registeredRelativePath == nil
@@ -115,12 +136,14 @@ final class IOSInstanceStore {
                 refreshed["path"] = prior["path"]
                 updated[id] = refreshed
                 try files.writeJSON(updated, to: registryURL)
+                try registryChanged()
             }
         }
         return location
     }
 
-    func validateLocation(_ id: String, location: IOSInstallationLocation, records: [String: [String: Any]]) throws {
+    func validateLocation(_ id: String, location: IOSInstallationLocation, records: [String: [String: Any]],
+                          paths: [String: URL]? = nil) throws {
         let target = location.directory
         let defaultURL = documents.appendingPathComponent(id == "default" ? "SillyTavern" : "instances/\(id)")
         guard target.path != location.root.path, target.path != documents.appendingPathComponent("instances").path else {
@@ -134,7 +157,7 @@ final class IOSInstanceStore {
             }
         }
         for (other, record) in records where other != id {
-            let path = try recordPath(record)
+            let path = try paths?[other] ?? recordPath(record)
             guard !IOSInstallationLocations.contains(path, target), !IOSInstallationLocations.contains(target, path) else {
                 throw IOSFileError.invalid("Installation paths cannot overlap another registered instance")
             }
@@ -153,8 +176,9 @@ final class IOSInstanceStore {
 
     func records() throws -> [[String: Any]] {
         let recoveryErrors = try recoverPendingRelocations()
-        let registered = try registry()
-        let registeredPaths = Set(try registered.values.map { try recordPath($0).path })
+        var registered = try registry()
+        var paths = try registered.mapValues(recordPath)
+        let registeredPaths = Set(paths.values.map(\.path))
         var ids = Set(registered.keys).union(recoveryErrors.keys)
         if files.exists(documents.appendingPathComponent("SillyTavern")) { ids.insert("default") }
         let parent = documents.appendingPathComponent("instances")
@@ -167,12 +191,20 @@ final class IOSInstanceStore {
         }
         var result: [[String: Any]] = []
         for id in ids.sorted() {
-            do { result.append(try info(id)) }
-            catch {
+            do {
+                if let recoveryError = recoveryErrors[id] { throw IOSFileError.invalid(recoveryError) }
+                let location = try resolveLocation(Self.identity(id), records: registered, paths: paths) {
+                    // Rebinding may update both identity and path. Refresh only after a registry write.
+                    let updated = try self.registry()
+                    paths = try updated.mapValues(self.recordPath)
+                    registered = updated
+                }
+                result.append(try info(id, location: location, record: registered[id] ?? [:]))
+            } catch {
                 if let record = registered[id] {
                     var unavailable = record
                     unavailable["instanceId"] = id
-                    unavailable["installPath"] = try recordPath(record).path
+                    unavailable["installPath"] = paths[id]?.path
                     unavailable["status"] = "unavailable"
                     unavailable["hasServer"] = false
                     unavailable["error"] = error.localizedDescription
@@ -188,11 +220,14 @@ final class IOSInstanceStore {
 
     func info(_ id: String, installPath: String? = nil) throws -> [String: Any] {
         let location = try location(id, installPath: installPath)
+        return try info(id, location: location, record: registry()[id] ?? [:])
+    }
+
+    private func info(_ id: String, location: IOSInstallationLocation, record: [String: Any]) throws -> [String: Any] {
         defer { withExtendedLifetime(location) {} }
         let target = location.directory
         let files = location.files
         let root = try files.guardValue(target)
-        let record = try registry()[id] ?? [:]
         let package = target.appendingPathComponent("package.json")
         let version = files.exists(package) ? (try files.json(package)["version"] as? String ?? "local") : "local"
         let status = NodeRunner.shared.status

@@ -1,6 +1,14 @@
 import Foundation
 
 enum IOSNavigationPolicy {
+    static func startupRetryDelay(for error: NSError, attempt: Int) -> TimeInterval? {
+        let delays: [TimeInterval] = [1, 2, 4]
+        guard delays.indices.contains(attempt), error.domain == NSURLErrorDomain,
+              [NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut].contains(error.code)
+        else { return nil }
+        return delays[attempt]
+    }
+
     static func validatedURL(_ raw: String) throws -> URL {
         guard raw.rangeOfCharacter(from: .controlCharacters) == nil,
               let components = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),

@@ -24,6 +24,7 @@ import {
   resolveProvisionFailure,
 } from "@/lib/provision-timeout";
 import { selectTavernRelease } from "@/lib/tavern-release";
+import { createRemoteStatusPoll } from "@/lib/remote-status";
 import {
   MAX_OLD_SPACE_SIZE_MB,
   MIN_OLD_SPACE_SIZE_MB,
@@ -38,7 +39,6 @@ import { APP_VERSION } from "@/constants/app-version";
 import { fetchAppUpdate } from "@/lib/app-update";
 import { isOnboardingSandbox } from "@/lib/onboarding-mode";
 import type { GuideStep } from "@/components/onboarding/guide-content";
-import OnboardingSession from "@/components/onboarding/OnboardingSession";
 import { RelocateInstanceModal } from "@/components/modals/RelocateInstanceModal";
 import { LAYERS } from "@/constants/layers";
 import { useLayerStack } from "@/hooks/useLayerStack";
@@ -51,8 +51,6 @@ import { reportGlobalError } from "@/lib/global-error-store";
 import { InstanceCarousel, type InstanceCarouselRef } from "@/components/instance/InstanceCarousel";
 import type { InstanceRenameState } from "@/components/instance/InstanceRenameField";
 import { NewInstanceWizardModal } from "@/components/modals/NewInstanceWizardModal";
-import { ManageInstanceModal } from "@/components/modals/ManageInstanceModal";
-import { InstanceMaintenancePanel } from "@/components/modals/InstanceMaintenancePanel";
 import { BackgroundSettingsDrawer } from "@/components/modals/BackgroundSettingsDrawer";
 import { AppSettingsDrawer } from "@/components/modals/AppSettingsDrawer";
 import { TerminalModal } from "@/components/modals/TerminalModal";
@@ -65,6 +63,13 @@ import { UnlockInstanceModal } from "@/components/modals/UnlockInstanceModal";
 import type { TavernInstance, OperationPurpose, LauncherDevHost, LauncherPreviewConsoleOptions } from "@/types";
 
 const OnboardingGuide = lazy(() => import("@/components/onboarding/OnboardingGuide"));
+const OnboardingSession = lazy(() => import("@/components/onboarding/OnboardingSession"));
+const ManageInstanceModal = lazy(async () => ({
+  default: (await import("@/components/modals/ManageInstanceModal")).ManageInstanceModal,
+}));
+const InstanceMaintenancePanel = lazy(async () => ({
+  default: (await import("@/components/modals/InstanceMaintenancePanel")).InstanceMaintenancePanel,
+}));
 
 export const Route = createFileRoute("/")({
   component: SillyClientLauncher,
@@ -297,6 +302,7 @@ function SillyClientLauncher() {
   const [activeCardMenu, setActiveCardMenu] = useState<string | null>(null);
   const [isCardMenuClosing, setIsCardMenuClosing] = useState(false);
   const [showManagePanel, setShowManagePanel] = useState<TavernInstance | null>(null);
+  const [managePanelRequested, setManagePanelRequested] = useState(false);
   const [maintenanceInstance, setMaintenanceInstance] = useState<TavernInstance | null>(null);
   const [isMaintenanceClosing, setIsMaintenanceClosing] = useState(false);
   const closeMaintenance = useCallback(() => {
@@ -350,7 +356,7 @@ function SillyClientLauncher() {
     instanceLogs.update(terminalLogTarget.current, value);
   }, []);
   // 关于页真实数据
-  const [aboutInfo, setAboutInfo] = useState<{ version: string; path: string; sizeBytes: number; createdAt: string; status: string } | null>(null);
+  const [aboutInfo, setAboutInfo] = useState<{ target: TavernInstance; version: string; path: string; sizeBytes: number; createdAt: string; status: string } | null>(null);
   // 安全 insets(挖孔避让)
   const [safeInsetTop, setSafeInsetTop] = useState(showcaseSafeTop);
   // APP 设置:下拉刷新
@@ -849,39 +855,39 @@ function SillyClientLauncher() {
 
   // 管理面板打开时，立即拉取真实实例数据
   useEffect(() => {
-    if (!showManagePanel) return;
     const t = showManagePanel;
     setAboutInfo(null);
-    (async () => {
-      try {
-        if (t.type === "local") {
-          const info = await TarvenEnv.getInstanceInfo({
-            instanceId: t.installDir || t.id,
-            installPath: t.installPath,
-            port: t.port ?? 8000,
-          });
-          setAboutInfo({
-            version: info.version,
-            path: info.path,
-            sizeBytes: info.sizeBytes,
-            createdAt: formatNativeDate(info.createdAt),
-            status: info.status,
-          });
-          setInstances(prev => prev.map(instance => instance.id === t.id
-            ? {
-                ...instance,
-                installPath: info.path || instance.installPath,
-                installPathMode: info.path ? "exact" : instance.installPathMode,
-                createdAt: info.createdAt ? formatNativeDate(info.createdAt) : instance.createdAt,
-                lastUsed: info.lastUsedAt ? formatNativeDate(info.lastUsedAt) : instance.lastUsed,
-                totalUsage: info.totalUsageMs !== undefined
-                  ? formatUsageDuration(info.totalUsageMs)
-                  : instance.totalUsage,
-              }
-            : instance));
-        }
-      } catch { /* 远程或非 Capacitor */ }
-    })();
+    if (t?.type !== "local") return;
+    let active = true;
+    void TarvenEnv.getInstanceInfo({
+      instanceId: t.installDir || t.id,
+      installPath: t.installPath,
+      port: t.port ?? 8000,
+    }).then(info => {
+      if (!active) return;
+      const createdAt = formatNativeDate(info.createdAt);
+      setAboutInfo({
+        target: t,
+        version: info.version,
+        path: info.path,
+        sizeBytes: info.sizeBytes,
+        createdAt,
+        status: info.status,
+      });
+      setInstances(prev => prev.map(instance => instance.id === t.id
+        ? {
+            ...instance,
+            installPath: info.path || instance.installPath,
+            installPathMode: info.path ? "exact" : instance.installPathMode,
+            createdAt: info.createdAt ? createdAt : instance.createdAt,
+            lastUsed: info.lastUsedAt ? formatNativeDate(info.lastUsedAt) : instance.lastUsed,
+            totalUsage: info.totalUsageMs !== undefined
+              ? formatUsageDuration(info.totalUsageMs)
+              : instance.totalUsage,
+          }
+        : instance));
+    }).catch(() => {});
+    return () => { active = false; };
   }, [showManagePanel]);
 
   const toggleBgPanel = () => {
@@ -1084,44 +1090,22 @@ function SillyClientLauncher() {
     () => remoteTargets.map((t) => `${t.id}\0${t.url}\0${t.username}`).join("\n"),
     [remoteTargets],
   );
-  const remoteTargetsRef = useRef(remoteTargets);
-  remoteTargetsRef.current = remoteTargets;
-
-  // 远程实例在线状态检测(用原生 pingUrl 绕过 WebView CORS)
-  const checkRemoteStatus = useCallback(async () => {
-    const remotes = remoteTargetsRef.current;
-    if (remotes.length === 0) return;
-    const results = await Promise.all(remotes.map(async (r) => {
-      try {
-        const res = await TarvenEnv.pingUrl({ url: r.url, instanceId: r.id });
-        return { id: r.id, online: res.online };
-      } catch {
-        return { id: r.id, online: false };
-      }
-    }));
-    const statusByInstance = new Map<string, TavernInstance["status"]>(
-      results.map(r => [r.id, r.online ? "online" as const : "offline" as const])
-    );
-    setInstances(prev => {
-      let changed = false;
-      const next = prev.map(t => {
-        if (t.type !== "remote") return t;
-        const nextStatus = statusByInstance.get(t.id);
-        if (!nextStatus || t.status === nextStatus) return t;
-        changed = true;
-        return { ...t, status: nextStatus };
-      });
-      return changed ? next : prev;
-    });
-  }, [remoteTargetsKey]);
+  // 仅目标变化时重建轮询，状态回写本身不触发新一轮探测。
+  const remotePoll = useMemo(
+    () => createRemoteStatusPoll(remoteTargets, options => TarvenEnv.pingUrl(options), setInstances),
+    [remoteTargetsKey],
+  );
 
   // 启动时 + 每15s 轮询（仅存在远程实例时触发）
   useEffect(() => {
     if (remoteTargets.length === 0) return;
-    checkRemoteStatus();
-    const interval = setInterval(checkRemoteStatus, 15000);
-    return () => clearInterval(interval);
-  }, [checkRemoteStatus, remoteTargets.length]);
+    void remotePoll.check();
+    const interval = setInterval(remotePoll.check, 15000);
+    return () => {
+      clearInterval(interval);
+      remotePoll.invalidate();
+    };
+  }, [remotePoll, remoteTargets.length]);
 
   // 启动时同步各实例密码保护状态
   useEffect(() => {
@@ -1155,24 +1139,18 @@ function SillyClientLauncher() {
     );
   }, []);
 
-  // 手机桌面级长按拖拽重排持久化
-  const handleReorderInstances = useCallback((newInstances: TavernInstance[]) => {
-    setInstances(newInstances);
-    if (!isShowcase && !previewModeRef.current) saveInstances(newInstances);
-  }, [isShowcase]);
-
   // 下拉刷新:触发远程状态检测与本地实例同步
   const handlePullRefresh = useCallback(async () => {
     setIsRefreshing(true);
     setPullDistance(60);
     try {
       await Promise.allSettled([
-        checkRemoteStatus(),
+        remotePoll.check(),
         syncExistingInstances(),
       ]);
     } catch { /* ignore */ }
     setTimeout(() => { setIsRefreshing(false); setPullDistance(0); }, 600);
-  }, [checkRemoteStatus, syncExistingInstances]);
+  }, [remotePoll, syncExistingInstances]);
 
   // touch 事件处理:仅当滚动到顶部且开启下拉刷新且无弹窗时触发下拉,整个内容跟随拖拽(iOS 原生风格)
   const onTouchStart = useCallback((e: React.TouchEvent) => {
@@ -1508,6 +1486,7 @@ function SillyClientLauncher() {
             instanceId: instance.installDir || instance.id,
             installPath: instance.installPathMode === "root" ? undefined : instance.installPath,
             port: result.port,
+            includeSize: false,
           }));
           setInstances(prev => prev.map(t => t.id === instance.id ? { ...t,
             status: "running",
@@ -1664,6 +1643,7 @@ function SillyClientLauncher() {
       instanceId: instance.installDir || instance.id,
       installPath: instance.installPathMode === "root" ? undefined : instance.installPath,
       port: result.port,
+      includeSize: false,
     }));
     if (!info.path) throw new Error("原生未确认实例的实际安装目录，创建未完成");
     // 安装源（zipballUrl/localZipPath）与预装项是一次性创建参数，绝不持久化到卡片。
@@ -2344,6 +2324,8 @@ function SillyClientLauncher() {
   }, [showBgPanel]);
 
   const openManagePanel = useCallback((instance: TavernInstance) => {
+    // 菜单退场时开始加载，首次打开后保留面板的标签页和搜索状态。
+    setManagePanelRequested(true);
     if (managePanelOpenTimerRef.current) {
       clearTimeout(managePanelOpenTimerRef.current);
       managePanelOpenTimerRef.current = null;
@@ -2702,19 +2684,11 @@ function SillyClientLauncher() {
   const handleInstanceRelocated = useCallback((instanceId: string, resultOrPath: any) => {
     const newPath = typeof resultOrPath === "string" ? resultOrPath : resultOrPath?.newPath || "";
     if (!newPath) return;
-    setInstances((prev) => {
-      const updated = prev.map((inst) => {
-        if (inst.id === instanceId || inst.installDir === instanceId) {
-          return {
-            ...inst,
-            installPath: newPath,
-          };
-        }
-        return inst;
-      });
-      if (!isShowcase && !previewModeRef.current) saveInstances(updated);
-      return updated;
-    });
+    setInstances(prev => prev.map(inst =>
+      inst.id === instanceId || inst.installDir === instanceId
+        ? { ...inst, installPath: newPath }
+        : inst
+    ));
 
     setShowManagePanel((current) => {
       if (current && (current.id === instanceId || current.installDir === instanceId)) {
@@ -2741,12 +2715,14 @@ function SillyClientLauncher() {
 
       if (showManagePanel.type === "remote") {
         const instanceId = showManagePanel.id;
+        let active = true;
         void TarvenEnv.getRemoteBasicAuthStatus({ instanceId }).then(status => {
-          if (showManagePanel.id !== instanceId) return;
+          if (!active) return;
           setDraftRemoteAuthEnabled(status.configured);
           setDraftRemoteAuthUsername(status.username || showManagePanel.basicAuth?.username || "");
           setStoredRemoteAuthUsername(status.username || "");
         }).catch(() => {});
+        return () => { active = false; };
       }
     }
   }, [showManagePanel]);
@@ -3204,7 +3180,7 @@ function SillyClientLauncher() {
           onStopInstance={handleStopInstance}
           onOpenMenu={handleCardMenuOpen}
           rename={instanceRename}
-          onReorderInstances={handleReorderInstances}
+          onReorderInstances={setInstances}
           createCardPinned={createCardPinned}
           createCardSlot={createCardSlot}
           onCreateCardSlotChange={setCreateCardSlot}
@@ -3520,59 +3496,67 @@ function SillyClientLauncher() {
       />
 
       {/* 解耦业务组件: 实例管理面板 */}
-      <ManageInstanceModal
-        instance={showManagePanel}
-        isOpen={!!showManagePanel}
-        isClosing={isManagePanelClosing}
-        onClose={closeManagePanel}
-        isLight={isLight}
-        bgMode={bgMode}
-        isWindows={isWindows}
-        allInstances={instances}
-        onSelectInstance={(inst) => {
-          setShowManagePanel(inst);
-          setTerminalInstanceId(inst.id);
-          if (maintenanceInstance) setMaintenanceInstance(inst.type === "local" ? inst : null);
-        }}
-        onOpenMaintenance={(inst) => {
-          if (inst.type === "local") {
-            setIsMaintenanceClosing(false);
-            setMaintenanceInstance(inst);
-          }
-        }}
-        onOpenRelocate={openRelocateModal}
-        onLaunchInstance={(inst) => {
-          closeManagePanel();
-          launchTavern(inst);
-        }}
-        launchingId={launchingId}
-        onPickCover={(inst) => {
-          void pickInstanceCover(inst);
-        }}
-        aboutInfo={aboutInfo}
-        draftConfig={draftConfig}
-        setDraftConfig={setDraftConfig}
-        draftPort={draftPort}
-        setDraftPort={setDraftPort}
-        draftRemoteAuthEnabled={draftRemoteAuthEnabled}
-        setDraftRemoteAuthEnabled={setDraftRemoteAuthEnabled}
-        draftRemoteAuthUsername={draftRemoteAuthUsername}
-        setDraftRemoteAuthUsername={setDraftRemoteAuthUsername}
-        draftRemoteAuthPassword={draftRemoteAuthPassword}
-        setDraftRemoteAuthPassword={setDraftRemoteAuthPassword}
-        isSavingManagePanel={isSavingManagePanel}
-        manageSaveError={manageSaveError}
-        manageSaveDiagnostic={manageSaveDiagnostic}
-        isIOS={isIOS}
-        onSaveManagedInstance={saveManagedInstance}
-        terminalDisplayPrompt={terminalDisplayPrompt}
-        terminalPlaceholder={terminalPlaceholder}
-        onUpdateInstancePasswordStatus={handleUpdateInstancePasswordStatus}
-      />
+      <Suspense fallback={null}>
+        {managePanelRequested && (
+          <ManageInstanceModal
+            instance={showManagePanel}
+            isOpen={!!showManagePanel}
+            isClosing={isManagePanelClosing}
+            onClose={closeManagePanel}
+            isLight={isLight}
+            bgMode={bgMode}
+            isWindows={isWindows}
+            allInstances={instances}
+            onSelectInstance={(inst) => {
+              setShowManagePanel(inst);
+              setTerminalInstanceId(inst.id);
+              if (maintenanceInstance) setMaintenanceInstance(inst.type === "local" ? inst : null);
+            }}
+            onOpenMaintenance={(inst) => {
+              if (inst.type === "local") {
+                setIsMaintenanceClosing(false);
+                setMaintenanceInstance(inst);
+              }
+            }}
+            onOpenRelocate={openRelocateModal}
+            onLaunchInstance={(inst) => {
+              closeManagePanel();
+              launchTavern(inst);
+            }}
+            launchingId={launchingId}
+            onPickCover={(inst) => {
+              void pickInstanceCover(inst);
+            }}
+            aboutInfo={aboutInfo?.target === showManagePanel ? aboutInfo : null}
+            draftConfig={draftConfig}
+            setDraftConfig={setDraftConfig}
+            draftPort={draftPort}
+            setDraftPort={setDraftPort}
+            draftRemoteAuthEnabled={draftRemoteAuthEnabled}
+            setDraftRemoteAuthEnabled={setDraftRemoteAuthEnabled}
+            draftRemoteAuthUsername={draftRemoteAuthUsername}
+            setDraftRemoteAuthUsername={setDraftRemoteAuthUsername}
+            draftRemoteAuthPassword={draftRemoteAuthPassword}
+            setDraftRemoteAuthPassword={setDraftRemoteAuthPassword}
+            isSavingManagePanel={isSavingManagePanel}
+            manageSaveError={manageSaveError}
+            manageSaveDiagnostic={manageSaveDiagnostic}
+            isIOS={isIOS}
+            onSaveManagedInstance={saveManagedInstance}
+            terminalDisplayPrompt={terminalDisplayPrompt}
+            terminalPlaceholder={terminalPlaceholder}
+            onUpdateInstancePasswordStatus={handleUpdateInstancePasswordStatus}
+          />
+        )}
+      </Suspense>
 
-      <InstanceMaintenancePanel instance={maintenanceInstance} isOpen={!!maintenanceInstance}
-        onClose={closeMaintenance} onClosingChange={setIsMaintenanceClosing}
-        isLight={isLight} glassBg={glassBg} registerLayer={registerLayer} />
+      {maintenanceInstance && (
+        <Suspense fallback={null}>
+          <InstanceMaintenancePanel instance={maintenanceInstance} isOpen
+            onClose={closeMaintenance} onClosingChange={setIsMaintenanceClosing}
+            isLight={isLight} glassBg={glassBg} registerLayer={registerLayer} />
+        </Suspense>
+      )}
 
       {/* 首次引导 */}
       {showOnboarding && (

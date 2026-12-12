@@ -244,7 +244,7 @@ public final class TarvenEnvPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPicke
                 return
             }
             let auth = remote ? try IOSRemoteCredentials.read(instance, for: url) : nil
-            guard TavernViewController.shared.enterImmersive(url: url, showGestureHint: hint,
+            guard TavernViewController.shared.enterImmersive(url: url, showGestureHint: hint, localSession: !remote,
                 username: auth?.0, password: auth?.1) else { throw IOSFileError.invalid("Tavern WebView is not available") }
             viewSession = (instance, url, remote)
             completion(.success(()))
@@ -262,17 +262,38 @@ public final class TarvenEnvPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPicke
             do {
                 let instance = try self.id(call)
                 let url = try IOSNavigationPolicy.validatedURL(call.getString("url") ?? "")
-                let local = (try? self.store.directory(instance)) != nil
-                if local {
-                    let status = NodeRunner.shared.status
-                    guard status["serverReady"] as? Bool == true, status["instanceId"] as? String == instance,
-                          let current = URL(string: status["url"] as? String ?? ""),
-                          IOSNavigationPolicy.sameOrigin(current, url) else {
-                        throw IOSFileError.invalid("The requested local Tavern session is not ready")
+                guard self.pendingViewSession == nil else { throw IOSFileError.invalid("A Tavern view is already opening") }
+                let initial = NodeRunner.shared.status
+                let operation = initial["operationId"] as? String
+                let hint = call.getBool("showGestureHint") ?? true
+                self.viewGeneration += 1
+                let generation = self.viewGeneration
+                // Reserve the slot while Files providers resolve their bookmarks on the IO queue.
+                self.pendingViewSession = (instance, url, initial["instanceId"] == nil)
+                self.io.async {
+                    let lookup = Result { try self.store.isLocalInstance(instance) }
+                    DispatchQueue.main.async {
+                        guard self.viewGeneration == generation else {
+                            call.reject("The lookup belongs to an obsolete Tavern session")
+                            return
+                        }
+                        self.pendingViewSession = nil
+                        do {
+                            let local = try lookup.get()
+                            if local {
+                                let status = NodeRunner.shared.status
+                                guard status["serverReady"] as? Bool == true, status["instanceId"] as? String == instance,
+                                      status["operationId"] as? String == operation,
+                                      let current = URL(string: status["url"] as? String ?? ""),
+                                      IOSNavigationPolicy.sameOrigin(current, url) else {
+                                    throw IOSFileError.invalid("The requested local Tavern session is not ready")
+                                }
+                            }
+                            self.show(instance: instance, url: url, remote: !local, hint: hint) {
+                                self.completeView(call, $0)
+                            }
+                        } catch { call.reject(error.localizedDescription) }
                     }
-                }
-                self.show(instance: instance, url: url, remote: !local, hint: call.getBool("showGestureHint") ?? true) {
-                    self.completeView(call, $0)
                 }
             } catch { call.reject(error.localizedDescription) }
         }
@@ -288,7 +309,14 @@ public final class TarvenEnvPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPicke
         } catch { call.reject(error.localizedDescription) }
     }
     @objc func exitImmersive(_ call: CAPPluginCall) {
-        DispatchQueue.main.async { TavernViewController.shared.exitImmersive(); call.resolve(["success": true]) }
+        DispatchQueue.main.async {
+            if self.pendingViewSession != nil {
+                self.viewGeneration += 1
+                self.pendingViewSession = nil
+            }
+            TavernViewController.shared.exitImmersive()
+            call.resolve(["success": true])
+        }
     }
     @objc func returnToTavern(_ call: CAPPluginCall) {
         DispatchQueue.main.async {

@@ -55,7 +55,7 @@ test('simulator acceptance does not claim synthetic showcase interactions', () =
     const runner = read('scripts/run-ios-e2e.mjs');
     assert.doesNotMatch(runner, /__SC_TEST__|evalInConsole|uiStepsShowcased|setWizardMode|setManageTab/);
     assert.match(runner, /uiInteractionTested: false/);
-    assert.match(runner, /const nativeFixtureGroups = 50;/);
+    assert.match(runner, new RegExp(`const nativeFixtureGroups = ${nativeFixtureNames().length};`));
     assert.match(runner, /maxBuffer: 64 \* 1024 \* 1024, timeout: 300000/);
 });
 
@@ -113,12 +113,24 @@ test('capability probe returns before creating the real console and stays isolat
 test('unsigned artifact version and monotonic native build agree', () => {
     const plist = read('native-src/Info.plist');
     const workflow = read('.github/workflows/build-ipa.yml');
-    assert.match(plist, /CFBundleShortVersionString<\/key>\s*<string>1\.15\.5<\/string>/);
+    assert.match(plist, /CFBundleShortVersionString<\/key>\s*<string>1\.15\.6<\/string>/);
     const build = Number(plist.match(/CFBundleVersion<\/key>\s*<string>(\d+)<\/string>/)?.[1]);
-    assert.equal(build, 56);
+    assert.equal(build, 57);
     assert.equal(plist, read('ios/App/App/Info.plist'));
-    assert.match(workflow, /SillyClient-iOS-v1\.15\.5-unsigned/);
+    assert.match(workflow, /SillyClient-iOS-v1\.15\.6-unsigned/);
     assert.doesNotMatch(workflow, /万能|直接安装|真机截图/);
+});
+
+test('Tavern startup retries belong to local navigation and pending lookups cannot reopen an obsolete session', () => {
+    const plugin = read('native-src/TarvenEnvPlugin.swift');
+    const controller = read('native-src/TavernViewController.swift');
+    const enter = plugin.slice(plugin.indexOf('@objc func enterImmersive'), plugin.indexOf('@objc func openExternalUrl'));
+    assert.match(enter, /self\.io\.async[\s\S]*try self\.store\.isLocalInstance\(instance\)[\s\S]*DispatchQueue\.main\.async[\s\S]*viewGeneration == generation[\s\S]*sameOrigin\(current, url\)[\s\S]*self\.show\(/);
+    assert.match(plugin, /localSession: !remote/);
+    assert.match(controller, /startupNavigation = localSession \? navigation : nil/);
+    assert.match(controller, /startupNavigation === navigation[\s\S]*startupRetryDelay[\s\S]*self\.startupNavigation === navigation/);
+    assert.match(controller, /func exitImmersive\(\) \{\s*cancelStartupRetry\(\)/);
+    assert.doesNotMatch(controller, /NSLog\([^\n]*absoluteString/);
 });
 
 test('iOS instance store self-heals APFS st_dev drift and ownership-verified restores without weakening foreign-replacement protection', () => {
@@ -609,7 +621,7 @@ async function simulateDriver(scenario = 'success') {
         const reject = error => ({ success: false, error });
         switch (request.method) {
         case 'getPlatform': return success({ platform: 'ios' });
-        case 'getAppVersion': return success({ version: '1.15.5' });
+        case 'getAppVersion': return success({ version: '1.15.6' });
         case 'getInstanceInfo': {
             const record = registry[options.instanceId];
             return record ? success({ ...record, installPath: record.path }) : reject('Instance directory is unavailable');

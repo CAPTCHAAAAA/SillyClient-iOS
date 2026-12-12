@@ -16,7 +16,6 @@ public class ChameleonEngine {
     public typealias ColorCallback = (_ topColor: UIColor, _ isDark: Bool) -> Void
 
     private weak var webView: WKWebView?
-    private var lastSampledColor: UIColor?
     private var isSampling = false
     private var pollTimer: Timer?
 
@@ -153,7 +152,6 @@ public class ChameleonEngine {
                 self.isSampling = false
                 let color = UIColor(red: CGFloat(r) / 255.0, green: CGFloat(g) / 255.0, blue: CGFloat(b) / 255.0, alpha: 1.0)
                 let isDark = TopColor.isDark(color: color)
-                self.lastSampledColor = color
                 NSLog("[ChameleonEngine] DOM Probe matched exact color: R=%d, G=%d, B=%d, isDark=%@", r, g, b, isDark ? "true" : "false")
                 callback(color, isDark)
                 return
@@ -188,7 +186,6 @@ public class ChameleonEngine {
             DispatchQueue.global(qos: .userInteractive).async {
                 if let (color, isDark) = self.extractDominantColor(from: cgImage) {
                     DispatchQueue.main.async {
-                        self.lastSampledColor = color
                         NSLog("[ChameleonEngine] Snapshot Dominant color: %@", color.description)
                         callback(color, isDark)
                     }

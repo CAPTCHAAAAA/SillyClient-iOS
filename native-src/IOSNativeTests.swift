@@ -60,6 +60,35 @@ enum IOSNativeTests {
             progress?(["currentGroup": name, "completedGroups": results.count, "results": results, "state": "completed"])
         }
         defer { try? FileManager.default.removeItem(at: parent) }
+        test("Local startup retries expire and exclude cancellations, TLS and unrelated errors") { _, _ in
+            for code in [NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut] {
+                let error = NSError(domain: NSURLErrorDomain, code: code)
+                let delays = (0...5).compactMap { IOSNavigationPolicy.startupRetryDelay(for: error, attempt: $0) }
+                try require(delays == [1, 2, 4], "Unexpected retry budget")
+            }
+            for error in [NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled),
+                          NSError(domain: NSURLErrorDomain, code: NSURLErrorServerCertificateUntrusted),
+                          NSError(domain: "WKErrorDomain", code: NSURLErrorTimedOut)] {
+                try require(IOSNavigationPolicy.startupRetryDelay(for: error, attempt: 0) == nil,
+                            "An unrelated navigation error triggered a retry")
+            }
+        }
+        test("Tavern lookup distinguishes remote IDs, legacy folders and inaccessible local registrations") { root, files in
+            let (store, _) = try relocationFixture(root, files: files)
+            try require(!store.isLocalInstance("remote"), "Unknown remote id treated as local")
+            try files.createDirectory(root.appendingPathComponent("instances/legacy"))
+            try require(store.isLocalInstance("legacy"), "Existing legacy folder treated as remote")
+            try require(store.isLocalInstance("stable-id"), "Registered local instance treated as remote")
+            var records = try store.registry()
+            records["unavailable"] = ["path": root.appendingPathComponent("external").path,
+                                      "grantId": UUID().uuidString, "grantRelativePath": "unavailable"]
+            try files.writeJSON(records, to: store.registryURL)
+            try rejects("A missing Files grant was treated as remote") { _ = try store.isLocalInstance("unavailable") }
+            let scanned = try store.records()
+            try require(scanned.compactMap { $0["instanceId"] as? String } == ["legacy", "stable-id", "unavailable"],
+                        "A bad registration hid other instances")
+            try require(scanned.last?["status"] as? String == "unavailable", "Missing Files grant was accepted")
+        }
         test("Instance access locks match Windows vectors and preserve protection on invalid data or failed writes") { _, _ in
             try IOSInstanceAccessLockTests.run()
         }
@@ -261,6 +290,7 @@ enum IOSNativeTests {
             try files.move(target, to: replacement)
             try files.createDirectory(target)
             try rejects("Replaced registered directory was accepted") { _ = try recreated.directory("custom-instance") }
+            try rejects("Replaced registration was treated as remote") { _ = try recreated.isLocalInstance("custom-instance") }
             let unavailable = try recreated.records().first { $0["instanceId"] as? String == "custom-instance" }
             try require(unavailable?["status"] as? String == "unavailable", "Unavailable registration disappeared from scan")
         }

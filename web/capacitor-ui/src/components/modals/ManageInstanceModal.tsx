@@ -748,7 +748,6 @@ export const ManageInstanceModal: React.FC<ManageInstanceModalProps> = ({
   };
   const filteredIdsRef = useRef<string[]>([]);
   const [terminalInput, setTerminalInput] = useState("");
-  const [localAboutInfo, setLocalAboutInfo] = useState<{ path?: string; sizeBytes?: number; version?: string; status?: string; createdAt?: string } | null>(null);
 
   const { windowRef, width: shellW, height: shellH, viewport, isResizing, onResizePointerDown } = useManagePanelLayout({
     visible: Boolean(instance) && (isOpen || isClosing),
@@ -783,28 +782,6 @@ export const ManageInstanceModal: React.FC<ManageInstanceModalProps> = ({
     setPasswordDiagnostic(null);
     setPasswordSuccess(null);
   }, [instance?.id, instance?.hasPassword]);
-
-  useEffect(() => {
-    setLocalAboutInfo(null);
-    if (!isOpen || !instance || instance.type !== "local") return;
-    let active = true;
-    TarvenEnv.getInstanceInfo({
-      instanceId: instance.installDir || instance.id,
-      installPath: instance.installPath,
-      port: instance.port ?? 8000,
-    }).then(info => {
-      if (active && info.path) {
-        setLocalAboutInfo({
-          path: info.path,
-          sizeBytes: info.sizeBytes,
-          version: info.version,
-          status: info.status,
-          createdAt: info.createdAt,
-        });
-      }
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [isOpen, instance?.id, instance?.installPath, instance?.installDir]);
 
   useEffect(() => {
     setExportStatus(null);
@@ -907,7 +884,7 @@ export const ManageInstanceModal: React.FC<ManageInstanceModalProps> = ({
   const isInstanceRunning = mp.status === "running" || mp.status === "online";
   const effectiveInstancePath =
     mp.type === "local"
-      ? (aboutInfo?.path || localAboutInfo?.path || mp.installPath || (mp.installDir && (mp.installDir.includes("/") || mp.installDir.includes("\\")) ? mp.installDir : null) || "—")
+      ? (aboutInfo?.path || mp.installPath || (mp.installDir && (mp.installDir.includes("/") || mp.installDir.includes("\\")) ? mp.installDir : null) || "—")
       : (mp.url || "—");
 
   const captureBeforeSettingsSwitch = (instanceDirection: -1 | 1 = 1) => {
@@ -1010,7 +987,6 @@ export const ManageInstanceModal: React.FC<ManageInstanceModalProps> = ({
       setImportStatus(
         `已导入 ${result.imported} 项 · ${formatArchiveBytes(result.bytes)}`
       );
-      setLocalAboutInfo(null);
     } catch (error) {
       if (isNativeCancelError(error, isIOS)) {
         setImportStatus(null);
@@ -1948,8 +1924,8 @@ export const ManageInstanceModal: React.FC<ManageInstanceModalProps> = ({
                 <ManageItem label="占用空间" isLight={isLight} isPortrait={isPortrait}>
                   <ManageSettingValue isLight={isLight}>
                     {mp.type === "local" &&
-                    (aboutInfo?.sizeBytes !== undefined || localAboutInfo?.sizeBytes !== undefined)
-                      ? `${(((aboutInfo?.sizeBytes ?? localAboutInfo?.sizeBytes ?? 0)) / 1024 / 1024).toFixed(1)} MB`
+                    aboutInfo?.sizeBytes !== undefined
+                      ? `${(aboutInfo.sizeBytes / 1024 / 1024).toFixed(1)} MB`
                       : "—"}
                   </ManageSettingValue>
                 </ManageItem>
@@ -2259,9 +2235,8 @@ export const ManageInstanceModal: React.FC<ManageInstanceModalProps> = ({
                   <ManageSettingValue isLight={isLight}>
                     {formatDisplayVersion(
                       mp.type === "local" &&
-                      ((aboutInfo?.version && aboutInfo.version !== "unknown") ||
-                       (localAboutInfo?.version && localAboutInfo.version !== "unknown"))
-                        ? (aboutInfo?.version && aboutInfo.version !== "unknown" ? aboutInfo.version : localAboutInfo?.version)
+                      aboutInfo?.version && aboutInfo.version !== "unknown"
+                        ? aboutInfo.version
                         : mp.version
                     )}
                   </ManageSettingValue>
@@ -2272,14 +2247,14 @@ export const ManageInstanceModal: React.FC<ManageInstanceModalProps> = ({
                 <ManageItem label="状态" isLight={isLight} isPortrait={isPortrait}>
                   <ManageSettingValue isLight={isLight}>
                     {mp.type === "local"
-                      ? aboutInfo?.status || localAboutInfo?.status || getStatusText(mp.status)
+                      ? aboutInfo?.status || getStatusText(mp.status)
                       : getStatusText(mp.status)}
                   </ManageSettingValue>
                 </ManageItem>
                 <ManageItem label="创建时间" isLight={isLight} isPortrait={isPortrait}>
                   <ManageSettingValue isLight={isLight}>
-                    {mp.type === "local" && (aboutInfo?.createdAt || localAboutInfo?.createdAt)
-                      ? (aboutInfo?.createdAt || localAboutInfo?.createdAt)
+                    {mp.type === "local" && aboutInfo?.createdAt
+                      ? aboutInfo.createdAt
                       : mp.createdAt || "—"}
                   </ManageSettingValue>
                 </ManageItem>

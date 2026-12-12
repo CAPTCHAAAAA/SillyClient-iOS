@@ -44,6 +44,10 @@ public class TavernViewController: UIViewController, WKNavigationDelegate, WKUID
     // 状态
     public private(set) var isTavernActive = false
     private var currentTavernUrl: URL?
+    private var startupNavigation: WKNavigation?
+    private var startupRetry: DispatchWorkItem?
+    private var startupAttempts = 0
+    private var navigationGeneration: UInt64 = 0
     private var credentialOrigin: URL?
     private var credentials: URLCredential?
     private var pullRefreshControl: UIRefreshControl?
@@ -289,10 +293,12 @@ public class TavernViewController: UIViewController, WKNavigationDelegate, WKUID
      * 进入酒馆全沉浸态 (由 TarvenEnvPlugin.enterImmersive 调用)
      */
     @discardableResult
-    public func enterImmersive(url: URL, showGestureHint: Bool = true, username: String? = nil, password: String? = nil) -> Bool {
+    public func enterImmersive(url: URL, showGestureHint: Bool = true, localSession: Bool = false,
+                               username: String? = nil, password: String? = nil) -> Bool {
         guard let validated = try? IOSNavigationPolicy.validatedURL(url.absoluteString),
               let wv = tavernWebView else { return false }
         let url = validated
+        cancelStartupRetry()
         updateRemoteCredentials(url: url, username: username, password: password)
         let isAlreadyOnUrl = currentTavernUrl == url && wv.url.map { IOSNavigationPolicy.sameOrigin($0, url) } == true
         let isAlreadyLoadingSameUrl = (currentTavernUrl == url && wv.isLoading)
@@ -315,7 +321,8 @@ public class TavernViewController: UIViewController, WKNavigationDelegate, WKUID
                 }
             }
         } else if !isAlreadyLoadingSameUrl {
-            wv.load(URLRequest(url: url))
+            let navigation = wv.load(URLRequest(url: url))
+            startupNavigation = localSession ? navigation : nil
         }
 
         wv.isHidden = false
@@ -350,6 +357,7 @@ public class TavernViewController: UIViewController, WKNavigationDelegate, WKUID
      * 退出沉浸态返回控制台
      */
     public func exitImmersive() {
+        cancelStartupRetry()
         guard isTavernActive else { return }
         isTavernActive = false
 
@@ -373,17 +381,29 @@ public class TavernViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     public func reloadTavern(ignoreCache: Bool = false) -> Bool {
-        guard currentTavernUrl != nil, let webView = tavernWebView, webView.url != nil else { return false }
+        guard let url = currentTavernUrl, let webView = tavernWebView else { return false }
+        cancelStartupRetry()
+        let generation = navigationGeneration
+        let reload = { [weak self, weak webView] in
+            guard let self, let webView, self.navigationGeneration == generation,
+                  self.currentTavernUrl == url, self.tavernWebView === webView else { return }
+            if webView.url.map({ IOSNavigationPolicy.sameOrigin($0, url) }) != true {
+                // An initial provisional failure can leave WebKit without a committed page.
+                webView.load(URLRequest(url: url))
+            } else if ignoreCache {
+                webView.reloadFromOrigin()
+            } else {
+                webView.reload()
+            }
+        }
         if ignoreCache {
             // 仅清理 HTTP 磁盘与内存缓存，绝不触碰 LocalStorage / IndexedDB / Cookies（保护酒馆插件记录与登录态）
             let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
             WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
-                DispatchQueue.main.async {
-                    webView.reloadFromOrigin()
-                }
+                DispatchQueue.main.async(execute: reload)
             }
         } else {
-            webView.reload()
+            reload()
         }
         return true
     }
@@ -705,11 +725,12 @@ public class TavernViewController: UIViewController, WKNavigationDelegate, WKUID
     }
 
     public func ensureActiveConnection() {
-        guard isTavernActive, let url = currentTavernUrl else { return }
-        NSLog("[TavernViewController] 前台恢复检测连接: %@", url.absoluteString)
+        guard isTavernActive, currentTavernUrl != nil, startupNavigation == nil else { return }
+        let generation = navigationGeneration
         tavernWebView?.evaluateJavaScript("document.readyState") { [weak self] res, err in
+            guard let self, self.isTavernActive, self.navigationGeneration == generation else { return }
             if err != nil || (res as? String) != "complete" {
-                self?.tavernWebView?.reload()
+                _ = self.reloadTavern()
             }
         }
     }
@@ -768,36 +789,51 @@ public class TavernViewController: UIViewController, WKNavigationDelegate, WKUID
         }
     }
 
+    private func cancelStartupRetry() {
+        navigationGeneration += 1
+        startupRetry?.cancel()
+        startupRetry = nil
+        startupNavigation = nil
+        startupAttempts = 0
+    }
+
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        NSLog("[TavernViewController] didFailProvisionalNavigation: %@", error.localizedDescription)
-        let nsErr = error as NSError
-        // 若为主动取消 (如连续调用 load 导致的 -999 NSURLErrorCancelled)，切勿重新调度 retry，防止无限重载风暴
-        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+        guard webView === tavernWebView else { return }
+        pullRefreshControl?.endRefreshing()
+        let failure = error as NSError
+        NSLog("[TavernViewController] provisional navigation failed: %@ %ld", failure.domain, failure.code)
+        guard let navigation, startupNavigation === navigation, startupRetry == nil else { return }
+        guard isTavernActive, let url = currentTavernUrl,
+              let delay = IOSNavigationPolicy.startupRetryDelay(for: failure, attempt: startupAttempts) else {
+            cancelStartupRetry()
             return
         }
-        // 若因本地服务正在拉起连接被拒，1 秒后自动重试加载
-        if isTavernActive, let url = currentTavernUrl {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                guard let self = self, self.isTavernActive, self.currentTavernUrl == url else { return }
-                if self.tavernWebView?.isLoading == false {
-                    NSLog("[TavernViewController] Retrying loading SillyTavern URL: %@", url.absoluteString)
-                    self.tavernWebView?.load(URLRequest(url: url))
-                }
+        startupAttempts += 1
+        let retry = DispatchWorkItem { [weak self, weak webView] in
+            guard let self, let webView, self.startupNavigation === navigation else { return }
+            self.startupRetry = nil
+            guard self.isTavernActive, self.currentTavernUrl == url,
+                  self.tavernWebView === webView, !webView.isLoading else {
+                self.cancelStartupRetry()
+                return
             }
+            self.startupNavigation = webView.load(URLRequest(url: url))
         }
+        startupRetry = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: retry)
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        NSLog("[TavernViewController] didFail navigation: %@", error.localizedDescription)
-        let nsErr = error as NSError
-        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
-            return
-        }
+        guard webView === tavernWebView else { return }
+        if let navigation, startupNavigation === navigation { cancelStartupRetry() }
+        pullRefreshControl?.endRefreshing()
+        let failure = error as NSError
+        NSLog("[TavernViewController] navigation failed: %@ %ld", failure.domain, failure.code)
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        NSLog("[TavernViewController] didFinish navigation: %@", webView.url?.absoluteString ?? "")
         if webView == self.tavernWebView {
+            if let navigation, startupNavigation === navigation || startupRetry != nil { cancelStartupRetry() }
             pullRefreshControl?.endRefreshing()
             let docsUrl = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
             let loadedFile = docsUrl.appendingPathComponent("tavern-rendered.txt")
