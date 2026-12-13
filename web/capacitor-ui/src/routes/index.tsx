@@ -43,6 +43,7 @@ import { RelocateInstanceModal } from "@/components/modals/RelocateInstanceModal
 import { LAYERS } from "@/constants/layers";
 import { useLayerStack } from "@/hooks/useLayerStack";
 import { useBackgroundMode } from "@/hooks/useBackgroundMode";
+import { SurfaceBackdrop, useSurfaceBackground } from "@/components/common/SurfaceBackdrop";
 import { HeaderClock } from "@/components/common/HeaderClock";
 import { LayerBackdrop } from "@/components/common/LayerBackdrop";
 import { ActionButton } from "@/components/common/ActionButton";
@@ -87,7 +88,6 @@ const CURRENT_VERSION = 2;
 const BACKGROUND_PANEL_EXIT_MS = 300;
 const PANEL_EXIT_MS = 300;
 const POPOVER_EXIT_MS = 300;
-const MANAGE_PANEL_OPEN_GAP_MS = 32;
 
 function loadCreateCardSlot(maxSlot: number) {
   try {
@@ -261,8 +261,14 @@ function SillyClientLauncher() {
   const [instances, setInstances] = useState<TavernInstance[]>(() => (isShowcase ? [] : loadInstances()));
   const [showBgPanel, setShowBgPanel] = useState(false);
   const [isPanelClosing, setIsPanelClosing] = useState(false);
-  const { bgMode, setBgMode, themeStyle, setThemeStyle, dynamicPaused, setDynamicPaused, switchThemeMode } = useBackgroundMode();
-  const [customWallpaperUrl, setCustomWallpaperUrl] = useState<string | null>(null);
+  const {
+    themeMode, bgMode, setBgMode, themeStyle, setThemeStyle, dynamicPaused, setDynamicPaused,
+    ambientRef, ambientPaused, wallpaperRef, wallpaperUrl, customWallpaperUrl, setCustomWallpaperUrl,
+  } = useBackgroundMode();
+  const isLight = themeMode === "light";
+  const isDynamic = themeMode === "dynamic";
+  const wallpaperActive = !isDynamic && !!customWallpaperUrl;
+  useSurfaceBackground(themeMode, wallpaperUrl, wallpaperActive, ambientPaused);
   const wallpaperInputRef = useRef<HTMLInputElement>(null);
   const [showTerminal, setShowTerminal] = useState(false);
   const [isTerminalClosing, setIsTerminalClosing] = useState(false);
@@ -303,6 +309,7 @@ function SillyClientLauncher() {
   const [isCardMenuClosing, setIsCardMenuClosing] = useState(false);
   const [showManagePanel, setShowManagePanel] = useState<TavernInstance | null>(null);
   const [managePanelRequested, setManagePanelRequested] = useState(false);
+  const [isOpeningManagePanel, setIsOpeningManagePanel] = useState(false);
   const [maintenanceInstance, setMaintenanceInstance] = useState<TavernInstance | null>(null);
   const [isMaintenanceClosing, setIsMaintenanceClosing] = useState(false);
   const closeMaintenance = useCallback(() => {
@@ -513,7 +520,6 @@ function SillyClientLauncher() {
   const terminalBtnRef = useRef<HTMLButtonElement>(null);
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const cardMenuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const managePanelOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const managePanelCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const renameSavingRef = useRef(false);
   const [menuPos, setMenuPos] = useState({ top: 0, left: 0 });
@@ -607,10 +613,13 @@ function SillyClientLauncher() {
   ];
   const isBackgroundInteractionBlocked =
     isCreatingInstance || interactionLocks.some(([open, closing]) => open || closing);
-  const isBackgroundInteractionClosing =
-    isBackgroundInteractionBlocked
-    && !isCreatingInstance
-    && !interactionLocks.some(([open, closing]) => open && !closing);
+  // 其余对话框、向导和终端已有独立遮罩。菜单切到管理面板时复用同一层，避免先退场再闪回。
+  const hasSharedBackdrop = showBgPanel || showAppMenu || !!activeCardMenu || !!showManagePanel;
+  const sharedBackdropClosing = !isOpeningManagePanel
+    && !(showBgPanel && !isPanelClosing)
+    && !(showAppMenu && !isAppMenuClosing)
+    && !(activeCardMenu && !isCardMenuClosing)
+    && !(showManagePanel && !isManagePanelClosing);
   const isPullGestureBlocked = isBackgroundInteractionBlocked
     || showOnboarding
     || Boolean(renamingId || isRenameClosing);
@@ -626,8 +635,6 @@ function SillyClientLauncher() {
     setPullDistance(current => current === 0 ? current : 0);
   }, [isWindows, pullToRefresh, isPullGestureBlocked]);
 
-  const isLight = bgMode === "custom" && themeStyle === "light";
-  const isDynamic = bgMode === "dynamic";
 
   const searchResults = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -660,7 +667,6 @@ function SillyClientLauncher() {
 
   useEffect(() => () => {
     if (cardMenuCloseTimerRef.current) clearTimeout(cardMenuCloseTimerRef.current);
-    if (managePanelOpenTimerRef.current) clearTimeout(managePanelOpenTimerRef.current);
     if (managePanelCloseTimerRef.current) clearTimeout(managePanelCloseTimerRef.current);
   }, []);
 
@@ -890,18 +896,10 @@ function SillyClientLauncher() {
     return () => { active = false; };
   }, [showManagePanel]);
 
-  const toggleBgPanel = () => {
-    if (showBgPanel) {
-      setIsPanelClosing(true);
-      setTimeout(() => { setShowBgPanel(false); setIsPanelClosing(false); }, BACKGROUND_PANEL_EXIT_MS);
-    } else {
-      setShowBgPanel(true);
-    }
-  };
-
   const handleWallpaperUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) setCustomWallpaperUrl(URL.createObjectURL(file));
+    e.currentTarget.value = "";
   };
 
   const switchInstanceMode = useCallback((mode: "local" | "remote") => {
@@ -2049,7 +2047,7 @@ function SillyClientLauncher() {
   }, [lastLaunchParams, operationPurpose, doLaunch, openRemoteInstance, platformTag, provisionCreatedInstance, operations, setLaunchLogs]);
 
   const closeCardMenu = useCallback((onClosed?: () => void) => {
-    if (cardMenuCloseTimerRef.current) clearTimeout(cardMenuCloseTimerRef.current);
+    if (cardMenuCloseTimerRef.current) return;
     setIsCardMenuClosing(true);
     cardMenuCloseTimerRef.current = setTimeout(() => {
       setActiveCardMenu(null);
@@ -2320,39 +2318,27 @@ function SillyClientLauncher() {
   ]);
 
   const handleBackgroundButtonClick = useCallback(() => {
-    toggleBgPanel();
-  }, [showBgPanel]);
+    if (showBgPanel) closeBgPanel();
+    else setShowBgPanel(true);
+  }, [showBgPanel, closeBgPanel]);
 
   const openManagePanel = useCallback((instance: TavernInstance) => {
     // 菜单退场时开始加载，首次打开后保留面板的标签页和搜索状态。
     setManagePanelRequested(true);
-    if (managePanelOpenTimerRef.current) {
-      clearTimeout(managePanelOpenTimerRef.current);
-      managePanelOpenTimerRef.current = null;
-    }
+    if (cardMenuCloseTimerRef.current) return;
     if (managePanelCloseTimerRef.current) {
       clearTimeout(managePanelCloseTimerRef.current);
       managePanelCloseTimerRef.current = null;
       setShowManagePanel(null);
     }
-    if (cardMenuCloseTimerRef.current) clearTimeout(cardMenuCloseTimerRef.current);
-
     setIsManagePanelClosing(false);
     setTerminalInstanceId(instance.id);
-    setIsCardMenuClosing(true);
-
-    cardMenuCloseTimerRef.current = setTimeout(() => {
-      setActiveCardMenu(null);
-      setIsCardMenuClosing(false);
-      cardMenuCloseTimerRef.current = null;
-
-      // Let WebView release the popover's backdrop layer before mounting the larger panel.
-      managePanelOpenTimerRef.current = setTimeout(() => {
-        setShowManagePanel(instance);
-        managePanelOpenTimerRef.current = null;
-      }, MANAGE_PANEL_OPEN_GAP_MS);
-    }, POPOVER_EXIT_MS);
-  }, []);
+    setIsOpeningManagePanel(true);
+    closeCardMenu(() => {
+      setShowManagePanel(instance);
+      setIsOpeningManagePanel(false);
+    });
+  }, [closeCardMenu]);
 
   const closeVersionDropdown = useCallback(() => {
     if (!verDropdownOpen || isVerDropdownClosing) return;
@@ -2432,10 +2418,6 @@ function SillyClientLauncher() {
 
   const closeManagePanel = useCallback(() => {
     if (!showManagePanel || isManagePanelClosing) return;
-    if (managePanelOpenTimerRef.current) {
-      clearTimeout(managePanelOpenTimerRef.current);
-      managePanelOpenTimerRef.current = null;
-    }
     if (managePanelCloseTimerRef.current) clearTimeout(managePanelCloseTimerRef.current);
     setIsManagePanelClosing(true);
     managePanelCloseTimerRef.current = setTimeout(() => {
@@ -2623,12 +2605,13 @@ function SillyClientLauncher() {
   ]);
 
   const closeAppMenu = useCallback(() => {
+    if (!showAppMenu || isAppMenuClosing) return;
     setIsAppMenuClosing(true);
     setTimeout(() => {
       setShowAppMenu(false);
       setIsAppMenuClosing(false);
     }, PANEL_EXIT_MS);
-  }, []);
+  }, [showAppMenu, isAppMenuClosing]);
 
   const openProjectPage = useCallback(() => {
     const url = "https://captchaaaaa.github.io/SillyClient/";
@@ -2745,7 +2728,7 @@ function SillyClientLauncher() {
   }, []);
 
   const closeNewInstancePanel = useCallback(() => {
-    if (isCreatingInstance) return;
+    if (isCreatingInstance || isNewInstancePanelClosing) return;
     closeVersionDropdown();
     setIsNewInstancePanelClosing(true);
     setTimeout(() => {
@@ -2754,7 +2737,7 @@ function SillyClientLauncher() {
       setNewInstanceError(null);
       setNewInstanceDiagnostic(null);
     }, PANEL_EXIT_MS);
-  }, [closeVersionDropdown, isCreatingInstance]);
+  }, [closeVersionDropdown, isCreatingInstance, isNewInstancePanelClosing]);
 
   // 统一浮层管理器注册 (ESC 键与 Android 原生物理返回键)
   const { registerLayer } = useLayerStack();
@@ -2917,12 +2900,14 @@ function SillyClientLauncher() {
   return (
     <div
       ref={scrollRef}
+      data-theme-mode={themeMode}
       data-theme-tone={isLight ? "light" : "dark"}
+      data-wallpaper-active={wallpaperActive ? "true" : undefined}
       onTouchStart={onTouchStart}
       onTouchMove={onTouchMove}
       onTouchEnd={onTouchEnd}
       className={cn(
-        "min-h-screen overflow-y-auto scrollbar-hidden overscroll-none transition-colors duration-900",
+        "min-h-screen overflow-y-auto scrollbar-hidden overscroll-none",
         isLight ? "bg-[rgb(var(--app-light-surface-rgb))] text-[#1a1625]" : "bg-[#1a1625] text-white"
       )}
     >
@@ -2952,26 +2937,30 @@ function SillyClientLauncher() {
       </div>
 
       {/* 动态背景光效 */}
-      {bgMode === "dynamic" && (
-        <div data-app-backdrop="ambient" className={cn("ambient-glow-container", dynamicPaused && "ambient-paused")}>
-          <div className="ambient-glow ambient-glow-1" />
-          <div className="ambient-glow ambient-glow-2" />
-          <div className="ambient-glow ambient-glow-3" />
-          <div className="ambient-glow ambient-glow-4" />
-          <div className="ambient-glow ambient-glow-5" />
-        </div>
-      )}
+      <div ref={ambientRef} data-app-backdrop="ambient" aria-hidden="true" className={cn("ambient-glow-container", ambientPaused && "ambient-paused")}>
+        <div className="ambient-glow ambient-glow-1" />
+        <div className="ambient-glow ambient-glow-2" />
+        <div className="ambient-glow ambient-glow-3" />
+        <div className="ambient-glow ambient-glow-4" />
+        <div className="ambient-glow ambient-glow-5" />
+      </div>
 
       {/* 自定义壁纸 */}
-      {bgMode === "custom" && customWallpaperUrl && (
-        <div data-app-backdrop="image" className="fixed inset-0 z-0 bg-cover bg-center bg-no-repeat" style={{ backgroundImage: `url(${customWallpaperUrl})` }} />
-      )}
+      <div
+        ref={wallpaperRef}
+        data-app-backdrop="image"
+        data-preview-wallpaper={customWallpaperUrl ? "" : undefined}
+        aria-hidden="true"
+        className="fixed inset-0 z-0 bg-cover bg-center bg-no-repeat"
+        style={{ backgroundImage: wallpaperUrl ? `url(${wallpaperUrl})` : undefined }}
+      />
 
       <input ref={wallpaperInputRef} type="file" accept="image/*" className="hidden" onChange={handleWallpaperUpload} />
 
       {/* 顶部导航 */}
       <header className="fixed left-0 right-0 z-50 px-4" style={{ top: `max(env(safe-area-inset-top), ${safeInsetTop + 4}px)` }}>
         <div className={cn("ios-floating-menu h-12 flex items-center px-3 rounded-[var(--radius-3xl)] border-0 backdrop-blur-[40px] saturate-180 transition-colors", isLight && "is-light")}>
+          <SurfaceBackdrop />
           <div className="flex items-center gap-3 flex-shrink-0">
             <button
               ref={terminalBtnRef}
@@ -3034,6 +3023,7 @@ function SillyClientLauncher() {
             maxWidth: `calc(var(--ui-vw, 100vw) - ${Math.max(16, updateBannerRight + 16)}px)`,
           }}
         >
+          <SurfaceBackdrop />
           <div className="flex items-center justify-between gap-2 min-w-0">
             <div className={cn("text-xs font-semibold tracking-tight truncate", isLight ? "text-[#1a1625]/88" : "text-white/90")}>
               发现新版本 v{appUpdateInfo.latestVersion}
@@ -3117,6 +3107,7 @@ function SillyClientLauncher() {
         {/* 搜索栏 */}
         <div className="relative mb-10 w-full max-w-2xl">
           <div className={cn("home-search", isLight && "is-light")}>
+            <SurfaceBackdrop />
             <Search className={cn("pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5", isLight ? "text-[#1a1625]/40" : "text-white/40")} />
             <input
               type="text"
@@ -3140,6 +3131,7 @@ function SillyClientLauncher() {
           </div>
           {searchQuery && (
             <div className={cn("ios-floating-menu motion-menu-list animate-dropdown absolute top-full left-0 right-0 mt-2 rounded-2xl border-0 overflow-hidden z-30 max-h-64 overflow-y-auto scrollbar-subtle", isLight && "is-light")}>
+              <SurfaceBackdrop />
               {searchResults.map(t => (
                 <button
                   key={t.id}
@@ -3208,10 +3200,7 @@ function SillyClientLauncher() {
             isLight={isLight}
             menuPos={menuPos}
             onReturnToTavern={handleReturnToTavern}
-            onManage={(inst) => {
-              closeCardMenu();
-              openManagePanel(inst);
-            }}
+            onManage={openManagePanel}
             onRename={openInstanceRename}
             onPickCover={(inst) => {
               closeCardMenu();
@@ -3225,13 +3214,14 @@ function SillyClientLauncher() {
         );
       })()}
 
-      {/* 统一背景交互锁：浮层打开或退场期间保留全屏 2px 虚化遮罩并同步退场，背景不可点击、不可滚动触发刷新。 */}
+      {/* 抽屉、卡片菜单、管理面板共用全屏遮罩。其他弹窗在自身层级拦截输入。 */}
       <LayerBackdrop
-        isOpen={isBackgroundInteractionBlocked}
-        isClosing={isBackgroundInteractionClosing}
+        isOpen={hasSharedBackdrop}
+        isClosing={hasSharedBackdrop && sharedBackdropClosing}
         blur
-        zIndex={LAYERS.DRAWER_BACKDROP}
-        className="!bg-transparent touch-none"
+        zIndex={activeCardMenu ? LAYERS.POPOVER_MENU - 1 : LAYERS.DRAWER_BACKDROP}
+        className={activeCardMenu ? "bg-black/15" : "!bg-transparent"}
+        onClick={activeCardMenu ? () => closeCardMenu() : undefined}
       />
 
       {/* 解耦业务组件: 背景设置抽屉 (昼夜级平滑自适应高度跟随) */}
@@ -3243,7 +3233,6 @@ function SillyClientLauncher() {
         safeInsetTop={safeInsetTop}
         bgMode={bgMode}
         setBgMode={setBgMode}
-        switchThemeMode={switchThemeMode}
         dynamicPaused={dynamicPaused}
         setDynamicPaused={setDynamicPaused}
         themeStyle={themeStyle}

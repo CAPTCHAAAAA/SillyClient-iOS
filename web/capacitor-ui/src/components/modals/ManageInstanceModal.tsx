@@ -38,6 +38,7 @@ import { CornerResizeCurve } from "./CornerResizeCurve";
 import { ManageFolderShell } from "./ManageFolderShell";
 import { MANAGE_VISUAL_SCALE, useManagePanelLayout } from "./useManagePanelLayout";
 import "./ManageInstanceModal.css";
+import { SurfaceBackdrop } from "../common/SurfaceBackdrop";
 
 /** Figma 里「启动端口」的字号。固定 20px，不跟菜单 em 走。 */
 const MANAGE_LABEL_PX = 20;
@@ -368,7 +369,7 @@ function ManageInstanceCard({
   onSelect: (item: TavernInstance) => void;
 }) {
   const src = item.cover || "./tavern-logo.png";
-  const { rootRef, plateRef, usePlate } = useFrozenCoverPlate(isLight, isDynamic, false, src);
+  const { rootRef, plateRef, usePlate } = useFrozenCoverPlate(false, src);
 
   return (
     <div
@@ -1277,6 +1278,7 @@ export const ManageInstanceModal: React.FC<ManageInstanceModalProps> = ({
         WebkitBackdropFilter: MENU_GLASS_FILTER,
       }}
     >
+      <SurfaceBackdrop />
       {/* 竖版保留顶部搜索栏 + 关闭键。横版双列独立贯通，右侧分类页签直接与面板融合成文件夹轮廓。 */}
       {isPortrait && (
         <div
@@ -2269,6 +2271,7 @@ export const ManageInstanceModal: React.FC<ManageInstanceModalProps> = ({
             <div
               ref={sharedOverlayRef}
               aria-hidden="true"
+              inert
               className="pointer-events-none absolute inset-0 z-[2] overflow-hidden"
             />
             </div>

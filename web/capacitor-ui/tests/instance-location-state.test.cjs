@@ -156,8 +156,12 @@ test("approved button palette, motion layers and inline async wiring remain pres
   const read = filename => fs.readFileSync(path.join(__dirname, "../src", filename), "utf8");
   const running = read("components/instance/RunningConsoleCard.tsx");
   assert.ok(running.includes("flat-capsule"));
-  assert.ok(running.includes("text-red-900/55 hover:text-red-900/80"));
-  assert.ok(running.includes("text-red-300/70 hover:text-red-200"));
+  assert.match(running, /isLight\s*\?\s*"text-red-900\/55"\s*:\s*"text-red-300\/70"/);
+  assert.match(running, /event\.pointerType === "mouse" && \(event\.movementX \|\| event\.movementY\)[\s\S]*?toggleAttribute\("data-pointer-moved", true\)/);
+  assert.match(running, /onPointerLeave=.*removeAttribute\("data-pointer-moved"\)/);
+  const consoleCss = read("components/common/console-card.css");
+  assert.ok(consoleCss.includes(".running-console-card__actions[data-pointer-moved]) .console-card__destructive:hover"));
+  assert.ok(consoleCss.includes("[data-pointer-moved] .console-card__destructive):hover"));
   const relocate = read("components/modals/RelocateInstanceModal.tsx");
   assert.ok(relocate.includes("LAYERS.DIALOG_SURFACE"));
   assert.ok(relocate.includes("animate-modal-dialog"));
