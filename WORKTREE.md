@@ -1,5 +1,15 @@
 # SillyClient 工作树规约：iOS 主力发布加固与 NodeMobile 运行时守护 (Release Hardening iOS)
 
+## 2026-12-13 1.15.6 Build 57 三端同步与构建验收
+
+共享前端 `8fbb7ab` 已同步。[Xcode Run 49085171950](https://github.com/CAPTCHAAAAA/SillyClient-iOS/actions/runs/49085171950) 对快照 `4ea6b514f5338f6c85eae031beba029fd73c42bf` 完成 arm64 归档、Swift 52 组及模拟器 24 阶段验证。前端 130 项通过，Node 126 项通过、2 项跳过。未做真机或 UI 交互验证。
+
+`SillyClient-iOS-v1.15.6-unsigned.ipa`（194,290,514 字节）与云端 SHA-256 `b4be5cb4dd7b2e5ecc465d67ef638b66d7de83cbbd8f76f079b3720021eef9b5` 一致，32 个前端文件逐一核对通过。回执位于 `Local/evidence/releases/v1.15.6-frontend-8fbb7ab/ios/`。
+
+## 2026-12-12 1.15.6 Build 57 本地修改
+
+本地启动临时连接失败最多重试三次，目录及授权查询移出主线程，扫描复用注册表快照。前端已同步。前端 130 项通过，Node 原生契约测试 126 通过、2 跳过。未运行 Xcode、模拟器或真机。
+
 > **[LTS 核心工作树]** 本文档为该工作树的自包含边界与记录中枢。本树所有进行中改动、调试日志与设计草稿就地记录在此，严禁向中央本地目录散落碎片文档。
 
 ## 2026-12-08 iOS v1.15.5 (Build 56) 同版运行壳原地升级（`#24`）、`maxOldSpaceSizeMb` 白名单、仅清缓存安全刷新与前端同步完成发布
